@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Paciência Clássica</title>
+<style>
+  body {
+    background-color: #0b6623;
+    font-family: Arial, sans-serif;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    height: 100vh;
+    margin: 0;
+    padding: 0;
+    color: white;
+  }
+  #container {
+    display: flex;
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 30px;
+    margin-top: 30px;
+  }
+  canvas {
+    background-color: #006400;
+    border: 3px solid #fff;
+    border-radius: 8px;
+  }
+  #painel {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    background: rgba(255,255,255,0.1);
+    border-radius: 8px;
+    padding: 20px 25px;
+    min-width: 160px;
+    gap: 15px;
+  }
+  #painel h1 {
+    font-size: 22px;
+    margin-bottom: 10px;
+  }
+  #painel p {
+    font-size: 18px;
+    margin: 5px 0;
+  }
+  #resetBtn {
+    margin-top: 10px;
+    padding: 10px 20px;
+    font-size: 16px;
+    cursor: pointer;
+    border-radius: 6px;
+    border: none;
+    background: #fff;
+    color: #006400;
+    transition: background 0.3s;
+  }
+  #resetBtn:hover {
+    background: #f0f0f0;
+  }
+  #overlay {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 800px;
+    height: 600px;
+    background: rgba(0, 0, 0, 0.6);
+    color: white;
+    font-size: 48px;
+    font-weight: bold;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    border-radius: 8px;
+    visibility: hidden;
+  }
+</style>
+</head>
+<body>
+  <div id="container">
+    <div style="position: relative;">
+      <canvas id="jogo" width="800" height="600"></canvas>
+      <div id="overlay">⏰ Tempo Esgotado!</div>
+    </div>
+    <div id="painel">
+      <h1>Paciência</h1>
+      <p><strong>Tempo:</strong> <span id="tempo">05:00</span></p>
+      <p><strong>Pontuação:</strong> <span id="pontuacao">0</span></p>
+      <button id="resetBtn">🔄 Reiniciar</button>
+    </div>
+  </div>
+
+  <!-- Sons -->
+  <audio id="shuffleSound" src="shuffle.wav"></audio>
+  <audio id="moveSound" src="move.wav"></audio>
+  <audio id="winSound" src="win.wav"></audio>
+  <audio id="errorSound" src="error.wav"></audio>
+
+<script>
+const canvas = document.getElementById('jogo');
+const ctx = canvas.getContext('2d');
+const tempoSpan = document.getElementById('tempo');
+const pontuacaoSpan = document.getElementById('pontuacao');
+const overlay = document.getElementById('overlay');
+const sounds = {
+  shuffle: document.getElementById('shuffleSound'),
+  move: document.getElementById('moveSound'),
+  win: document.getElementById('winSound'),
+  error: document.getElementById('errorSound')
+};
+
+const CARD_WIDTH = 80, CARD_HEIGHT = 120;
+const SUITS = ['hearts','diamonds','clubs','spades'];
+const VALUES = ['A','2','3','4','5','6','7','8','9','10','J','Q','K'];
+
+let deck = [], piles = [], foundations = [], stock = [], waste = [];
+let selectedCards = [], offsetX = 0, offsetY = 0, originalPile = null;
+let pontuacao = 0, tempoRestante = 300, cronometroInterval = null;
+let jogoAtivo = true;
+
+function drawRoundedRect(x,y,w,h,r,fillStyle='#FFF',strokeStyle='#000'){
+  ctx.beginPath();
+  ctx.moveTo(x+r,y);
+  ctx.lineTo(x+w-r,y);
+  ctx.quadraticCurveTo(x+w,y,x+w,y+r);
+  ctx.lineTo(x+w,y+h-r);
+  ctx.quadraticCurveTo(x+w,y+h,x+w-r,y+h);
+  ctx.lineTo(x+r,y+h);
+  ctx.quadraticCurveTo(x,y+h,x,y+h-r);
+  ctx.lineTo(x,y+r);
+  ctx.quadraticCurveTo(x,y,x+r,y);
+  ctx.closePath();
+  ctx.fillStyle=fillStyle; ctx.fill(); ctx.strokeStyle=strokeStyle; ctx.stroke();
+}
+
+class Card {
+  constructor(suit,value){ this.suit=suit; this.value=value; this.flipped=false; this.x=0; this.y=0; }
+  draw(x,y){
+    drawRoundedRect(x,y,CARD_WIDTH,CARD_HEIGHT,8,this.flipped? '#FFF':'#0000AA');
+    if(this.flipped){
+      ctx.fillStyle=this.color()==='red'?'red':'black';
+      ctx.font='16px Arial';
+      ctx.fillText(`${this.value}`,x+8,y+20);
+      const s={'hearts':'♥','diamonds':'♦','clubs':'♣','spades':'♠'}[this.suit];
+      ctx.fillText(s,x+8,y+40);
+    }
+    this.x=x; this.y=y;
+  }
+  contains(mx,my){ return mx>=this.x && mx<=this.x+CARD_WIDTH && my>=this.y && my<=this.y+CARD_HEIGHT; }
+  color(){ return ['hearts','diamonds'].includes(this.suit)?'red':'black'; }
+}
+
+function criarBaralho(){ deck=[]; SUITS.forEach(s=>VALUES.forEach(v=>deck.push(new Card(s,v)))); }
+function embaralharDeck(){ for(let i=deck.length-1;i>0;i--){ const j=Math.floor(Math.random()*(i+1)); [deck[i],deck[j]]=[deck[j],deck[i]]; } }
+function distribuirCartas(){
+  piles=[[],[],[],[],[],[],[]]; foundations=[[],[],[],[]]; stock=[]; waste=[];
+  for(let i=0;i<piles.length;i++){
+    for(let j=0;j<=i;j++){
+      const c=deck.pop(); if(j===i)c.flipped=true; piles[i].push(c);
+    }
+  }
+  while(deck.length) stock.push(deck.pop());
+}
+function desenharMesa(){
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  drawRoundedRect(20,20,CARD_WIDTH,CARD_HEIGHT,8,stock.length?'#0000AA':'#444');
+  if(waste.length) waste[waste.length-1].draw(120,20);
+  foundations.forEach((pile,i)=>{ const x=400+i*(CARD_WIDTH+20); drawRoundedRect(x,20,CARD_WIDTH,CARD_HEIGHT,8,'#FFF'); if(pile.length) pile[pile.length-1].draw(x,20); });
+  piles.forEach((pile,i)=>{ pile.forEach((card,j)=>{ const x=100+i*(CARD_WIDTH+20); const y=170+j*25; card.draw(x,y); }); });
+}
+function atualizarPainel(){
+  let m=Math.floor(tempoRestante/60).toString().padStart(2,'0');
+  let s=(tempoRestante%60).toString().padStart(2,'0');
+  tempoSpan.textContent=`${m}:${s}`;
+  pontuacaoSpan.textContent=pontuacao;
+}
+function iniciarCronometro(){
+  if(cronometroInterval) return;
+  cronometroInterval=setInterval(()=>{
+    if(tempoRestante>0){ tempoRestante--; atualizarPainel(); }
+    else {
+      clearInterval(cronometroInterval);
+      jogoAtivo=false;
+      overlay.style.visibility='visible'; // 🔧 mostra sobreposição
+      sounds.error.play();
+    }
+  },1000);
+}
+function isValidMove(card,target){
+  if(target.length===0) return card.value==='K';
+  const top=target[target.length-1];
+  const corOK=card.color()!==top.color();
+  const ordem=VALUES.indexOf(card.value)===VALUES.indexOf(top.value)-1;
+  return corOK&&ordem;
+}
+function isValidFoundation(card,foundation){
+  if(foundation.length===0) return card.value==='A';
+  const top=foundation[foundation.length-1];
+  return card.suit===top.suit&&VALUES.indexOf(card.value)===VALUES.indexOf(top.value)+1;
+}
+function verificarVitoria(){
+  const completo=foundations.every(p=>p.length===13);
+  if(completo){
+    clearInterval(cronometroInterval);
+    jogoAtivo=false;
+    sounds.win.play();
+    overlay.textContent="🎉 Parabéns! Você venceu!";
+    overlay.style.visibility='visible';
+  }
+}
+
+// Eventos
+canvas.addEventListener('mousedown', e=>{
+  if(!jogoAtivo) return;
+  const mx=e.offsetX,my=e.offsetY;
+  iniciarCronometro();
+  if(mx>=20&&mx<=20+CARD_WIDTH&&my>=20&&my<=20+CARD_HEIGHT){
+    if(stock.length){ const c=stock.pop(); c.flipped=true; waste.push(c); sounds.move.play(); }
+    else { while(waste.length){ const c=waste.pop(); c.flipped=false; stock.push(c); } }
+    desenharMesa(); return;
+  }
+  for(let i=0;i<piles.length;i++){
+    const pile=piles[i];
+    for(let j=pile.length-1;j>=0;j--){
+      const card=pile[j];
+      if(card.contains(mx,my)&&card.flipped){
+        selectedCards=pile.splice(j); originalPile=pile; offsetX=mx-card.x; offsetY=my-card.y; return;
+      }
+    }
+  }
+  if(waste.length){ const top=waste[waste.length-1];
+    if(top.contains(mx,my)){ selectedCards=[waste.pop()]; originalPile=waste; offsetX=mx-top.x; offsetY=my-top.y; return; }
+  }
+});
+
+canvas.addEventListener('mousemove', e=>{
+  if(!jogoAtivo || !selectedCards.length) return;
+  const mx=e.offsetX-offsetX, my=e.offsetY-offsetY;
+  selectedCards.forEach((c,i)=>{ c.x=mx; c.y=my+i*25; });
+  desenharMesa(); selectedCards.forEach(c=>c.draw(c.x,c.y));
+});
+
+canvas.addEventListener('mouseup', e=>{
+  if(!jogoAtivo || !selectedCards.length) return;
+  const mx=e.offsetX,my=e.offsetY; const card=selectedCards[0];
+  let jogadaValida=false;
+  for(let i=0;i<foundations.length;i++){
+    const x=400+i*(CARD_WIDTH+20);
+    if(mx>=x&&mx<=x+CARD_WIDTH&&my>=20&&my<=20+CARD_HEIGHT){
+      const f=foundations[i];
+      if(selectedCards.length===1&&isValidFoundation(card,f)){
+        f.push(card); pontuacao++; jogadaValida=true;
+        if(originalPile.length&&!originalPile[originalPile.length-1].flipped) originalPile[originalPile.length-1].flipped=true;
+        selectedCards=[]; originalPile=null; desenharMesa(); atualizarPainel(); verificarVitoria(); break;
+      }
+    }
+  }
+  if(!jogadaValida){
+    const idx=piles.findIndex((pile,i)=>{ const x=100+i*(CARD_WIDTH+20); return mx>=x&&mx<=x+CARD_WIDTH; });
+    if(idx>=0){ const t=piles[idx];
+      if(isValidMove(card,t)){ selectedCards.forEach(c=>t.push(c)); pontuacao++; jogadaValida=true;
+        if(originalPile.length&&!originalPile[originalPile.length-1].flipped) originalPile[originalPile.length-1].flipped=true;
+      } else originalPile.push(...selectedCards);
+    } else originalPile.push(...selectedCards);
+  }
+  if(jogadaValida) sounds.move.play(); else sounds.error.play();
+  selectedCards=[]; originalPile=null; desenharMesa(); atualizarPainel();
+});
+
+canvas.addEventListener('dblclick', e=>{
+  if(!jogoAtivo) return;
+  const mx=e.offsetX,my=e.offsetY;
+  for(const p of piles){
+    for(let i=p.length-1;i>=0;i--){
+      const c=p[i];
+      if(c.flipped&&c.contains(mx,my)){
+        const carta=p.splice(i,1)[0];
+        for(const f of foundations){
+          if(isValidFoundation(carta,f)){
+            f.push(carta); pontuacao++; sounds.move.play();
+            if(p.length&&!p[p.length-1].flipped) p[p.length-1].flipped=true;
+            desenharMesa(); atualizarPainel(); verificarVitoria(); return;
+          }
+        }
+        p.push(carta); desenharMesa(); return;
+      }
+    }
+  }
+  if(waste.length){
+    const top=waste[waste.length-1];
+    if(top.contains(mx,my)){
+      const carta=waste.pop();
+      for(const f of foundations){
+        if(isValidFoundation(carta,f)){
+          f.push(carta); pontuacao++; sounds.move.play();
+          desenharMesa(); atualizarPainel(); verificarVitoria(); return;
+        }
+      }
+      waste.push(carta); desenharMesa();
+    }
+  }
+});
+
+document.getElementById('resetBtn').addEventListener('click', ()=>{
+  clearInterval(cronometroInterval);
+  cronometroInterval=null; tempoRestante=300; pontuacao=0;
+  jogoAtivo=true;
+  overlay.style.visibility='hidden'; // 🔧 esconde sobreposição
+  overlay.textContent="⏰ Tempo Esgotado!";
+  sounds.shuffle.play();
+  criarBaralho(); embaralharDeck(); distribuirCartas(); desenharMesa(); atualizarPainel();
+});
+
+criarBaralho(); embaralharDeck(); distribuirCartas(); desenharMesa(); atualizarPainel();
+</script>
+</body>
+</html>
